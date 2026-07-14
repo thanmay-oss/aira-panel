@@ -29,13 +29,16 @@ sudo systemctl enable --now aira-panel
 sudo systemctl status aira-panel --no-pager
 ```
 
-Merge the locations in `deploy/nginx-email-analyzer.conf` into the existing
-`dev-aira.novacommunicate.com` server block, then validate before reloading:
+Install the complete reviewed nginx configuration, then validate before reloading:
 
 ```bash
+sudo cp deploy/aira-ui.conf /etc/nginx/conf.d/aira-ui.conf
 sudo nginx -t
 sudo systemctl reload nginx
 ```
+
+`deploy/nginx-email-analyzer.conf` is also provided as a location-only snippet
+when the target environment maintains its nginx server block elsewhere.
 
 ## Verification
 
