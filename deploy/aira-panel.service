@@ -1,0 +1,26 @@
+[Unit]
+Description=AIRA Email Analyzer UI
+After=network.target aira-ml.service
+Wants=aira-ml.service
+
+[Service]
+Type=simple
+User=ec2-user
+WorkingDirectory=/opt/aira/codebase/aira-panel
+Environment=NODE_ENV=production
+Environment=HOSTNAME=127.0.0.1
+Environment=PORT=3000
+Environment=AIRA_API_BASE_URL=http://127.0.0.1:8000
+Environment=PATH=/opt/aira/runtime/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+ExecStart=/opt/aira/runtime/node/bin/node .next/standalone/server.js
+Restart=always
+RestartSec=5
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/aira/codebase/aira-panel/.next
+
+[Install]
+WantedBy=multi-user.target

@@ -1,521 +1,679 @@
 "use client";
 
-import React, { useState } from "react";
-import { Trash2, Sparkles, File, Info, ClipboardList, Hourglass, ChevronDown, ChevronUp } from "lucide-react";
-import { Card } from "@/components/ui/card";
+import React, { useMemo, useState } from "react";
+import type { LucideIcon } from "lucide-react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  CircleHelp,
+  ClipboardList,
+  File,
+  Gavel,
+  Hourglass,
+  Info,
+  Loader2,
+  MessageSquareReply,
+  ShieldAlert,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Badge } from "@/components/ui/badge";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+
+type NextBestAction = {
+  action: string;
+  label: string;
+  reason: string;
+  nudge: string;
+  priority: string;
+  show_to_user: boolean;
+};
+
+type OverallAnalysis = {
+  status: string;
+  label: string;
+  priority: string;
+  reason: string;
+  evidence: string | null;
+  confidence: number;
+  needs_review: boolean;
+  basis: string;
+  participant_email: string | null;
+};
+
+type ParticipantAnalysis = {
+  email: string;
+  name: string;
+  role: "SENDER" | "TO" | "CC" | "PARTICIPANT";
+  status: string;
+  label: string;
+  priority: string;
+  reason: string;
+  evidence: string | null;
+  confidence: number;
+  needs_review: boolean;
+  next_best_action: NextBestAction;
+};
+
+type AnalyzerResponse = {
+  overall: OverallAnalysis;
+  participant_analysis: ParticipantAnalysis[];
+  signal: {
+    messages_detected: number;
+    state: string;
+  };
+  config_version: string;
+};
+
+type StatusVisual = {
+  icon: LucideIcon;
+  badge: string;
+  panel: string;
+  border: string;
+  accent: string;
+};
+
+const DEFAULT_VISUAL: StatusVisual = {
+  icon: CircleHelp,
+  badge: "bg-slate-100 text-slate-700",
+  panel: "bg-slate-50",
+  border: "border-slate-300",
+  accent: "text-slate-700",
+};
+
+const STATUS_VISUALS: Record<string, StatusVisual> = {
+  ACTION_REQUIRED: {
+    icon: ClipboardList,
+    badge: "bg-orange-100 text-orange-800",
+    panel: "bg-orange-50",
+    border: "border-orange-300",
+    accent: "text-orange-700",
+  },
+  NEEDS_RESPONSE: {
+    icon: MessageSquareReply,
+    badge: "bg-blue-100 text-blue-800",
+    panel: "bg-blue-50",
+    border: "border-blue-300",
+    accent: "text-blue-700",
+  },
+  DECISION_REQUIRED: {
+    icon: Gavel,
+    badge: "bg-purple-100 text-purple-800",
+    panel: "bg-purple-50",
+    border: "border-purple-300",
+    accent: "text-purple-700",
+  },
+  WAITING_ON_OTHERS: {
+    icon: Hourglass,
+    badge: "bg-amber-100 text-amber-800",
+    panel: "bg-amber-50",
+    border: "border-amber-300",
+    accent: "text-amber-700",
+  },
+  WAITING_EXTERNAL: {
+    icon: Hourglass,
+    badge: "bg-cyan-100 text-cyan-800",
+    panel: "bg-cyan-50",
+    border: "border-cyan-300",
+    accent: "text-cyan-700",
+  },
+  COMPLETED: {
+    icon: CheckCircle2,
+    badge: "bg-emerald-100 text-emerald-800",
+    panel: "bg-emerald-50",
+    border: "border-emerald-300",
+    accent: "text-emerald-700",
+  },
+  FYI: {
+    icon: Info,
+    badge: "bg-slate-100 text-slate-700",
+    panel: "bg-slate-50",
+    border: "border-slate-300",
+    accent: "text-slate-700",
+  },
+  RISK_ESCALATION: {
+    icon: ShieldAlert,
+    badge: "bg-red-100 text-red-800",
+    panel: "bg-red-50",
+    border: "border-red-300",
+    accent: "text-red-700",
+  },
+};
+
+const SAMPLE = {
+  from: "sarah.j@novatech.com",
+  to: ["rajesh.k@novatech.com", "megha.p@novatech.com"],
+  cc: ["arun.s@novatech.com", "team.design@novatech.com"],
+  subject: "Design Review Feedback & Next Steps",
+  body: `Hi team,
+
+Thanks for sharing the design draft.
+
+Rajesh, could you please review the latest changes and share your feedback by EOD tomorrow?
+
+Megha, once we have Rajesh's input, can you update the prototypes accordingly?
+
+Looping in Arun and the design team for visibility.
+
+Let me know if you have any questions.
+
+Thanks,
+Sarah`,
+};
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function initials(name: string, email: string) {
+  const value = name || email.split("@", 1)[0];
+  return value
+    .split(/[\s._-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase())
+    .join("");
+}
+
+function roleLabel(role: ParticipantAnalysis["role"]) {
+  return role === "PARTICIPANT" ? "Participant" : role === "SENDER" ? "Sender" : role;
+}
+
+function confidenceText(confidence: number, needsReview: boolean) {
+  if (needsReview) return "Low-confidence result. Include this case in model review.";
+  if (confidence >= 0.8) return "High-confidence result supported by the detected conversation state.";
+  if (confidence >= 0.6) return "Moderate-confidence result. Review the evidence when the wording is ambiguous.";
+  return "Lower-confidence result. Manual verification is recommended.";
+}
+
+type AddressFieldProps = {
+  id: string;
+  label: string;
+  addresses: string[];
+  input: string;
+  setInput: (value: string) => void;
+  commit: (value: string) => void;
+  remove: (value: string) => void;
+};
+
+function AddressField({ id, label, addresses, input, setInput, commit, remove }: AddressFieldProps) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label htmlFor={id} className="text-[13px] font-semibold text-slate-800">
+        {label}
+      </label>
+      <div
+        className="flex min-h-10 cursor-text flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-white px-3 py-1.5 transition-shadow focus-within:ring-2 focus-within:ring-indigo-100"
+        onClick={() => document.getElementById(id)?.focus()}
+      >
+        {addresses.map((email) => (
+          <span key={email} className="flex items-center rounded bg-slate-100 px-2 py-1 text-[13px] font-medium text-slate-700">
+            {email}
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                remove(email);
+              }}
+              className="ml-1.5 text-slate-400 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              aria-label={`Remove ${email}`}
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </span>
+        ))}
+        <input
+          id={id}
+          type="email"
+          value={input}
+          onChange={(event) => setInput(event.target.value)}
+          onBlur={() => commit(input)}
+          onKeyDown={(event) => {
+            if ((event.key === "Enter" || event.key === "," || event.key === ";") && input.trim()) {
+              event.preventDefault();
+              commit(input);
+            } else if (event.key === "Backspace" && !input && addresses.length) {
+              remove(addresses[addresses.length - 1]);
+            }
+          }}
+          placeholder={addresses.length ? "" : "Add email addresses"}
+          className="min-w-36 flex-1 border-none bg-transparent p-0 text-[13px] text-slate-700 outline-none"
+        />
+      </div>
+    </div>
+  );
+}
 
 export default function EmailAnalyzer() {
-  const [expandedRows, setExpandedRows] = useState<string[]>(['RK']);
-
-  // Form State
-  const [fromEmail, setFromEmail] = useState("sarah.j@novatech.com");
-  const [subjectText, setSubjectText] = useState("Design Review Feedback & Next Steps");
-  const [bodyText, setBodyText] = useState(`Hi team,\n\nThanks for sharing the design draft.\n\nRajesh, could you please review the latest changes and share your feedback by EOD tomorrow?\n\nMegha, once we have Rajesh's input, can you update the prototypes accordingly?\n\nLooping in Arun and the design team for visibility.\n\nLet me know if you have any questions.\n\nThanks,\nSarah`);
-  
-  const [toEmails, setToEmails] = useState<string[]>(["rajesh.k@novatech.com", "megha.p@novatech.com"]);
+  const [fromEmail, setFromEmail] = useState(SAMPLE.from);
+  const [toEmails, setToEmails] = useState<string[]>(SAMPLE.to);
+  const [ccEmails, setCcEmails] = useState<string[]>(SAMPLE.cc);
   const [toInput, setToInput] = useState("");
-
-  const [ccEmails, setCcEmails] = useState<string[]>(["arun.s@novatech.com", "team.design@novatech.com"]);
   const [ccInput, setCcInput] = useState("");
+  const [subjectText, setSubjectText] = useState(SAMPLE.subject);
+  const [bodyText, setBodyText] = useState(SAMPLE.body);
+  const [result, setResult] = useState<AnalyzerResponse | null>(null);
+  const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const toggleRow = (id: string) => {
-    setExpandedRows((prev) => 
-      prev.includes(id) ? prev.filter((r) => r !== id) : [...prev, id]
-    );
+  const canAnalyze = useMemo(
+    () => Boolean(fromEmail.trim() && bodyText.trim() && (toEmails.length || ccEmails.length)),
+    [fromEmail, bodyText, toEmails.length, ccEmails.length],
+  );
+
+  const addAddresses = (
+    raw: string,
+    addresses: string[],
+    setAddresses: React.Dispatch<React.SetStateAction<string[]>>,
+    clearInput: () => void,
+  ) => {
+    const candidates = raw
+      .split(/[;,\s]+/)
+      .map((value) => value.trim().toLowerCase())
+      .filter(Boolean);
+    if (!candidates.length) return;
+    const invalid = candidates.find((value) => !EMAIL_PATTERN.test(value));
+    if (invalid) {
+      setError(`${invalid} is not a valid email address.`);
+      return;
+    }
+    setAddresses(Array.from(new Set([...addresses, ...candidates])));
+    clearInput();
+    setError(null);
   };
 
   const handleClearAll = () => {
     setFromEmail("");
     setToEmails([]);
     setCcEmails([]);
-    setSubjectText("");
-    setBodyText("");
     setToInput("");
     setCcInput("");
+    setSubjectText("");
+    setBodyText("");
+    setResult(null);
+    setExpandedRows(new Set());
+    setError(null);
   };
 
   const handleLoadSample = () => {
-    setFromEmail("sarah.j@novatech.com");
-    setToEmails(["rajesh.k@novatech.com", "megha.p@novatech.com"]);
-    setCcEmails(["arun.s@novatech.com", "team.design@novatech.com"]);
-    setSubjectText("Design Review Feedback & Next Steps");
-    setBodyText(`Hi team,\n\nThanks for sharing the design draft.\n\nRajesh, could you please review the latest changes and share your feedback by EOD tomorrow?\n\nMegha, once we have Rajesh's input, can you update the prototypes accordingly?\n\nLooping in Arun and the design team for visibility.\n\nLet me know if you have any questions.\n\nThanks,\nSarah`);
+    setFromEmail(SAMPLE.from);
+    setToEmails(SAMPLE.to);
+    setCcEmails(SAMPLE.cc);
+    setSubjectText(SAMPLE.subject);
+    setBodyText(SAMPLE.body);
+    setToInput("");
+    setCcInput("");
+    setResult(null);
+    setExpandedRows(new Set());
+    setError(null);
   };
 
-  // Handlers for "To" field
-  const removeToEmail = (email: string) => setToEmails(prev => prev.filter(e => e !== email));
-  const handleToKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter' && toInput.trim()) {
-      e.preventDefault();
-      if (!toEmails.includes(toInput.trim())) setToEmails([...toEmails, toInput.trim()]);
-      setToInput("");
-    } else if (e.key === 'Backspace' && !toInput && toEmails.length > 0) {
-      setToEmails(prev => prev.slice(0, -1));
+  const handleAnalyze = async () => {
+    if (!EMAIL_PATTERN.test(fromEmail.trim())) {
+      setError("Enter a valid sender email address.");
+      return;
+    }
+    if (!bodyText.trim()) {
+      setError("Email body is required.");
+      return;
+    }
+    if (!toEmails.length && !ccEmails.length) {
+      setError("Add at least one To or CC participant.");
+      return;
+    }
+
+    setIsAnalyzing(true);
+    setError(null);
+    try {
+      const response = await fetch("/api/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          conversation_id: crypto.randomUUID(),
+          from: fromEmail.trim().toLowerCase(),
+          to: toEmails,
+          cc: ccEmails,
+          subject: subjectText,
+          body: bodyText,
+          now: new Date().toISOString(),
+        }),
+      });
+      const payload = (await response.json()) as AnalyzerResponse & { detail?: string };
+      if (!response.ok) throw new Error(payload.detail || "AIRA could not analyze this email.");
+      if (!payload.overall || !Array.isArray(payload.participant_analysis)) {
+        throw new Error("AIRA returned an incomplete analyzer response.");
+      }
+      setResult(payload);
+      const firstAction = payload.participant_analysis.find((item) => item.status !== "FYI");
+      setExpandedRows(new Set(firstAction ? [firstAction.email] : []));
+    } catch (reason) {
+      setResult(null);
+      setError(reason instanceof Error ? reason.message : "AIRA analysis failed.");
+    } finally {
+      setIsAnalyzing(false);
     }
   };
 
-  // Handlers for "CC" field
-  const removeCcEmail = (email: string) => setCcEmails(prev => prev.filter(e => e !== email));
-  const handleCcKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter' && ccInput.trim()) {
-      e.preventDefault();
-      if (!ccEmails.includes(ccInput.trim())) setCcEmails([...ccEmails, ccInput.trim()]);
-      setCcInput("");
-    } else if (e.key === 'Backspace' && !ccInput && ccEmails.length > 0) {
-      setCcEmails(prev => prev.slice(0, -1));
-    }
+  const toggleRow = (email: string) => {
+    setExpandedRows((current) => {
+      const next = new Set(current);
+      if (next.has(email)) next.delete(email);
+      else next.add(email);
+      return next;
+    });
   };
+
+  const analyzeButton = (fullWidth = false) => (
+    <Button
+      type="button"
+      onClick={handleAnalyze}
+      disabled={isAnalyzing || !canAnalyze}
+      className={`h-10 rounded-md bg-indigo-600 px-4 font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 ${fullWidth ? "w-full" : ""}`}
+    >
+      {isAnalyzing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
+      {isAnalyzing ? "Analyzing" : "Analyze Email"}
+    </Button>
+  );
 
   return (
-    <div className="min-h-screen bg-[#fcfcfd] p-8 font-sans text-slate-900 flex justify-center">
-      <div className="w-full flex flex-col gap-8">
-        
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+    <main className="min-h-screen bg-slate-50 p-4 text-slate-900 sm:p-6 lg:p-8">
+      <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-6">
+        <header className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
-            <h1 className="text-[26px] font-bold text-slate-900 tracking-tight">Email Analyzer</h1>
-            <p className="text-[15px] text-slate-500 mt-1">Paste an email thread to see how AIRA classifies the status for each recipient.</p>
+            <p className="text-xs font-semibold uppercase tracking-wide text-indigo-600">AIRA validation workspace</p>
+            <h1 className="mt-1 text-[26px] font-bold tracking-tight text-slate-950">Email Analyzer</h1>
           </div>
           <div className="flex items-center gap-3">
-            <Button 
+            <Button
+              type="button"
               onClick={handleClearAll}
-              variant="outline" 
-              className="border-slate-200 text-slate-700 font-semibold shadow-sm h-10 px-4 rounded-xl hover:bg-slate-50 transition-colors"
+              variant="outline"
+              className="h-10 rounded-md border-slate-300 px-4 font-semibold text-slate-700"
             >
-              <Trash2 className="w-4 h-4 mr-2" />
-              Clear All
+              <Trash2 className="mr-2 h-4 w-4" />
+              Clear
             </Button>
-            <Button className="bg-[#6538f9] hover:bg-[#5225e8] text-white font-semibold shadow-sm h-10 px-4 rounded-xl transition-colors">
-              <Sparkles className="w-4 h-4 mr-2" />
-              Analyze Email
-            </Button>
+            {analyzeButton()}
           </div>
-        </div>
+        </header>
 
-        <div className="grid grid-cols-1 lg:grid-cols-[1fr_1.1fr] gap-6 items-stretch">
-          
-          {/* Left Column: Email Details */}
-          <Card className="p-6 rounded-2xl border-slate-200 shadow-sm bg-white flex flex-col h-full">
-            <h2 className="text-[16px] font-bold mb-1 text-slate-900">Email Details</h2>
-            <p className="text-[13px] text-slate-500 mb-6">Paste the email details to analyze the thread.</p>
-
-            <div className="flex flex-col gap-4 flex-1">
-              {/* From */}
-              <div className="flex flex-col gap-1.5">
-                <label className="text-[13px] font-semibold text-slate-800">From</label>
-                <Input 
-                  value={fromEmail}
-                  onChange={(e) => setFromEmail(e.target.value)}
-                  placeholder="Enter sender email"
-                  className="h-10 rounded-[10px] border-slate-200 text-[14px] text-slate-700 bg-white focus-visible:ring-1 focus-visible:ring-slate-300 shadow-none" 
-                />
-              </div>
-
-              {/* To */}
-              <div className="flex flex-col gap-1.5">
-                <label className="text-[13px] font-semibold text-slate-800">To</label>
-                <div 
-                  className="flex flex-wrap items-center gap-2 border border-slate-200 rounded-[10px] px-3 py-1.5 min-h-[40px] bg-white focus-within:ring-1 focus-within:ring-slate-300 transition-shadow cursor-text"
-                  onClick={() => document.getElementById('to-input')?.focus()}
-                >
-                  {toEmails.map((email) => (
-                    <div key={email} className="flex items-center bg-[#f1f5f9] text-slate-700 text-[13px] font-medium px-2 py-1 rounded-md">
-                      {email}
-                      <button 
-                        onClick={(e) => { e.stopPropagation(); removeToEmail(email); }}
-                        className="ml-1.5 text-slate-400 hover:text-slate-600 focus:outline-none"
-                      >
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-                      </button>
-                    </div>
-                  ))}
-                  <input
-                    id="to-input"
-                    type="text"
-                    value={toInput}
-                    onChange={(e) => setToInput(e.target.value)}
-                    onKeyDown={handleToKeyDown}
-                    placeholder={toEmails.length === 0 ? "Add recipients..." : ""}
-                    className="flex-1 bg-transparent min-w-[120px] text-[13px] text-slate-700 outline-none focus:ring-0 p-0 m-0 border-none"
-                  />
-                  <ChevronDown className="w-4 h-4 text-slate-400 ml-auto flex-shrink-0" />
-                </div>
-              </div>
-
-              {/* CC */}
-              <div className="flex flex-col gap-1.5">
-                <label className="text-[13px] font-semibold text-slate-800">CC</label>
-                <div 
-                  className="flex flex-wrap items-center gap-2 border border-slate-200 rounded-[10px] px-3 py-1.5 min-h-[40px] bg-white focus-within:ring-1 focus-within:ring-slate-300 transition-shadow cursor-text"
-                  onClick={() => document.getElementById('cc-input')?.focus()}
-                >
-                  {ccEmails.map((email) => (
-                    <div key={email} className="flex items-center bg-[#f1f5f9] text-slate-700 text-[13px] font-medium px-2 py-1 rounded-md">
-                      {email}
-                      <button 
-                        onClick={(e) => { e.stopPropagation(); removeCcEmail(email); }}
-                        className="ml-1.5 text-slate-400 hover:text-slate-600 focus:outline-none"
-                      >
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-                      </button>
-                    </div>
-                  ))}
-                  <input
-                    id="cc-input"
-                    type="text"
-                    value={ccInput}
-                    onChange={(e) => setCcInput(e.target.value)}
-                    onKeyDown={handleCcKeyDown}
-                    placeholder={ccEmails.length === 0 ? "Add CC recipients..." : ""}
-                    className="flex-1 bg-transparent min-w-[120px] text-[13px] text-slate-700 outline-none focus:ring-0 p-0 m-0 border-none"
-                  />
-                  <ChevronDown className="w-4 h-4 text-slate-400 ml-auto flex-shrink-0" />
-                </div>
-              </div>
-
-              {/* Subject */}
-              <div className="flex flex-col gap-1.5">
-                <label className="text-[13px] font-semibold text-slate-800">Subject</label>
-                <Input 
-                  value={subjectText}
-                  onChange={(e) => setSubjectText(e.target.value)}
-                  placeholder="Enter email subject"
-                  className="h-10 rounded-[10px] border-slate-200 text-[14px] text-slate-700 bg-white focus-visible:ring-1 focus-visible:ring-slate-300 shadow-none" 
-                />
-              </div>
-
-              {/* Email Body */}
-              <div className="flex flex-col gap-1.5 flex-1">
-                <label className="text-[13px] font-semibold text-slate-800">Email Body</label>
-                <div className="relative flex-1 flex flex-col">
-                  <Textarea 
-                    value={bodyText}
-                    onChange={(e) => setBodyText(e.target.value)}
-                    placeholder="Paste the email thread here..."
-                    className="flex-1 min-h-[200px] h-full rounded-[10px] border-slate-200 text-[14px] text-slate-700 resize-none bg-white p-3 pr-6 leading-relaxed focus-visible:ring-1 focus-visible:ring-slate-300 shadow-none"
-                  />
-                </div>
-              </div>
-
-              {/* Info Note */}
-              <div className="flex items-center gap-1.5 text-[12px] text-slate-500 mt-1">
-                <Info className="w-4 h-4 text-[#3b82f6] fill-[#3b82f6]/10" />
-                Include all relevant headers: From, To, Cc and the full email body.
-              </div>
+        <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(380px,0.8fr)_minmax(620px,1.2fr)]">
+          <Card className="rounded-lg border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+            <div className="mb-5">
+              <h2 className="text-base font-bold text-slate-950">Email details</h2>
+              <p className="mt-1 text-sm text-slate-500">Single message or complete copied thread</p>
             </div>
 
-            {/* Bottom Buttons */}
-            <div className="grid grid-cols-2 gap-4 mt-auto border-t border-slate-100 pt-6">
-              <Button 
-                onClick={handleLoadSample}
-                variant="outline" 
-                className="border-slate-200 text-slate-700 font-semibold shadow-sm h-11 rounded-xl w-full hover:bg-slate-50 transition-colors"
-              >
-                <File className="w-4 h-4 mr-2" />
-                Load Sample
-              </Button>
-              <Button className="bg-[#6538f9] hover:bg-[#5225e8] text-white font-semibold shadow-sm h-11 rounded-xl w-full transition-colors">
-                <Sparkles className="w-4 h-4 mr-2" />
-                Analyze Email
-              </Button>
+            <div className="flex flex-col gap-4">
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="from-email" className="text-[13px] font-semibold text-slate-800">
+                  From
+                </label>
+                <Input
+                  id="from-email"
+                  type="email"
+                  value={fromEmail}
+                  onChange={(event) => setFromEmail(event.target.value)}
+                  placeholder="sender@company.com"
+                  className="h-10 rounded-md border-slate-200 text-sm shadow-none"
+                />
+              </div>
+
+              <AddressField
+                id="to-input"
+                label="To"
+                addresses={toEmails}
+                input={toInput}
+                setInput={setToInput}
+                commit={(value) => addAddresses(value, toEmails, setToEmails, () => setToInput(""))}
+                remove={(value) => setToEmails((current) => current.filter((email) => email !== value))}
+              />
+              <AddressField
+                id="cc-input"
+                label="CC"
+                addresses={ccEmails}
+                input={ccInput}
+                setInput={setCcInput}
+                commit={(value) => addAddresses(value, ccEmails, setCcEmails, () => setCcInput(""))}
+                remove={(value) => setCcEmails((current) => current.filter((email) => email !== value))}
+              />
+
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="subject" className="text-[13px] font-semibold text-slate-800">
+                  Subject
+                </label>
+                <Input
+                  id="subject"
+                  value={subjectText}
+                  onChange={(event) => setSubjectText(event.target.value)}
+                  placeholder="Email subject"
+                  className="h-10 rounded-md border-slate-200 text-sm shadow-none"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="email-body" className="text-[13px] font-semibold text-slate-800">
+                  Email body / thread
+                </label>
+                <Textarea
+                  id="email-body"
+                  value={bodyText}
+                  onChange={(event) => setBodyText(event.target.value)}
+                  placeholder="Paste the email message or thread"
+                  className="min-h-[330px] resize-y rounded-md border-slate-200 p-3 text-sm leading-relaxed shadow-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 border-t border-slate-100 pt-5">
+                <Button
+                  type="button"
+                  onClick={handleLoadSample}
+                  variant="outline"
+                  className="h-10 rounded-md border-slate-300 font-semibold text-slate-700"
+                >
+                  <File className="mr-2 h-4 w-4" />
+                  Load sample
+                </Button>
+                {analyzeButton(true)}
+              </div>
             </div>
           </Card>
 
-          {/* Right Column: Status & Score */}
-          <div className="flex flex-col gap-6">
-            
-            {/* Overall Thread Status */}
-            <div className="flex flex-col gap-2.5">
-              <h2 className="text-[15px] font-bold text-slate-900">Overall Thread Status</h2>
-              <Card className="p-0 rounded-xl border-[#fdba74] border shadow-sm bg-white overflow-hidden flex flex-row items-stretch gap-0">
-                <div className="w-[45%] flex items-center justify-center gap-3 px-4 py-5 border-r border-[#fdba74] bg-[#fff7ed]">
-                  <div className="text-[#ea580c]">
-                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/></svg>
-                  </div>
-                  <span className="text-[#ea580c] font-bold tracking-wide text-[15px]">ACTION REQUIRED</span>
+          <section className="flex min-w-0 flex-col gap-5" aria-live="polite">
+            {error && (
+              <div className="flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800" role="alert">
+                <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
+                <div className="flex-1">
+                  <strong className="font-semibold">Analysis unavailable</strong>
+                  <p className="mt-1">{error}</p>
                 </div>
-                <div className="w-[55%] px-6 py-5 flex items-center text-[13px] text-slate-600 leading-relaxed bg-white">
-                  The email contains specific action items assigned to recipients that require their response.
-                </div>
-              </Card>
-            </div>
-
-            {/* Recipient-wise Status */}
-            <div className="flex flex-col gap-2.5">
-              <h2 className="text-[15px] font-bold text-slate-900">Recipient-wise Status</h2>
-              
-              <div className="flex flex-col bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
-                
-                {/* SJ - Sarah Johnson */}
-                <div className="flex flex-col border-b border-slate-100 bg-white">
-                  <div className="px-4 py-3.5 flex items-center gap-4 hover:bg-slate-50 transition-colors cursor-pointer" onClick={() => toggleRow('SJ')}>
-                    <Avatar className="w-[38px] h-[38px] text-[13px]">
-                      <AvatarFallback className="bg-[#f3e8ff] text-[#7e22ce] font-semibold">SJ</AvatarFallback>
-                    </Avatar>
-                    <div className="flex-1 flex flex-col">
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold text-[14px] text-slate-900">Sarah Johnson</span>
-                        <Badge className="bg-[#f3e8ff] hover:bg-[#f3e8ff] text-[#9333ea] border-transparent font-medium px-1.5 py-0 h-4 text-[10px] rounded">Sender</Badge>
-                      </div>
-                      <span className="text-[13px] text-slate-500">sarah.j@novatech.com</span>
-                    </div>
-                    <div className="flex items-center gap-4 w-[360px]">
-                      <div className="w-[130px]">
-                        <Badge className="bg-[#fef9c3] hover:bg-[#fef9c3] text-[#ca8a04] border-transparent font-bold tracking-wide px-2 py-1 text-[10px] rounded flex items-center w-fit">
-                          <Hourglass className="w-3 h-3 mr-1.5" />
-                          WAITING
-                        </Badge>
-                      </div>
-                      <div className="text-[12px] text-slate-600 leading-tight flex-1">
-                        Waiting for recipients to respond to her requests.
-                      </div>
-                      {expandedRows.includes('SJ') ? <ChevronUp className="w-4 h-4 text-slate-600 shrink-0" /> : <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />}
-                    </div>
-                  </div>
-                  
-                  {expandedRows.includes('SJ') && (
-                    <div className="ml-[54px] mt-2 mb-4 mr-4 bg-[#f8faf9] border border-[#bbf7d0] rounded-xl p-4 flex">
-                      <div className="flex-1 pr-6 border-r border-[#bbf7d0]">
-                        <h4 className="text-[13px] font-bold text-slate-900 mb-1.5">Why this status?</h4>
-                        <p className="text-[13px] text-slate-600 leading-relaxed">
-                          Sarah is the sender and is awaiting a response from the team regarding the design drafts.
-                        </p>
-                      </div>
-                      <div className="flex-1 pl-6">
-                        <h4 className="text-[13px] font-bold text-slate-900 mb-2">Evidence from email</h4>
-                        <div className="bg-white border border-slate-200 rounded-lg p-3">
-                          <p className="text-[13px] font-semibold text-[#15803d] leading-relaxed">
-                            "Let me know if you have any questions."
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* RK - Rajesh Kumar */}
-                <div className="flex flex-col border-b border-slate-100 bg-white">
-                  <div className="px-4 py-3.5 flex items-center gap-4 hover:bg-slate-50 transition-colors cursor-pointer" onClick={() => toggleRow('RK')}>
-                    <Avatar className="w-[38px] h-[38px] text-[13px]">
-                      <AvatarFallback className="bg-[#dcfce7] text-[#15803d] font-semibold">RK</AvatarFallback>
-                    </Avatar>
-                    <div className="flex-1 flex flex-col">
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold text-[14px] text-slate-900">Rajesh Kumar</span>
-                        <Badge className="bg-[#e0e7ff] hover:bg-[#e0e7ff] text-[#4f46e5] border-transparent font-medium px-1.5 py-0 h-4 text-[10px] rounded">To</Badge>
-                      </div>
-                      <span className="text-[13px] text-slate-500">rajesh.k@novatech.com</span>
-                    </div>
-                    <div className="flex items-center gap-4 w-[360px]">
-                      <div className="w-[130px]">
-                        <Badge className="bg-[#ffedd5] hover:bg-[#ffedd5] text-[#ea580c] border-transparent font-bold tracking-wide px-2 py-1 text-[10px] rounded flex items-center w-fit">
-                          <ClipboardList className="w-3 h-3 mr-1.5" />
-                          ACTION REQUIRED
-                        </Badge>
-                      </div>
-                      <div className="text-[12px] text-slate-600 leading-tight flex-1">
-                        Explicitly asked to review and provide feedback.
-                      </div>
-                      {expandedRows.includes('RK') ? <ChevronUp className="w-4 h-4 text-slate-600 shrink-0" /> : <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />}
-                    </div>
-                  </div>
-                  
-                  {expandedRows.includes('RK') && (
-                    <div className="ml-[54px] mt-2 mb-4 mr-4 bg-[#f8faf9] border border-[#bbf7d0] rounded-xl p-4 flex">
-                      <div className="flex-1 pr-6 border-r border-[#bbf7d0]">
-                        <h4 className="text-[13px] font-bold text-slate-900 mb-1.5">Why this status?</h4>
-                        <p className="text-[13px] text-slate-600 leading-relaxed">
-                          Rajesh has been asked to review the changes and share feedback by EOD tomorrow.
-                        </p>
-                      </div>
-                      <div className="flex-1 pl-6">
-                        <h4 className="text-[13px] font-bold text-slate-900 mb-2">Evidence from email</h4>
-                        <div className="bg-white border border-slate-200 rounded-lg p-3">
-                          <p className="text-[13px] font-semibold text-[#15803d] leading-relaxed">
-                            "Rajesh, could you please review the latest changes and share your feedback by EOD tomorrow?"
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* MP - Megha Patel */}
-                <div className="flex flex-col border-b border-slate-100 bg-white">
-                  <div className="px-4 py-3.5 flex items-center gap-4 hover:bg-slate-50 transition-colors cursor-pointer" onClick={() => toggleRow('MP')}>
-                    <Avatar className="w-[38px] h-[38px] text-[13px]">
-                      <AvatarFallback className="bg-[#e0e7ff] text-[#4338ca] font-semibold">MP</AvatarFallback>
-                    </Avatar>
-                    <div className="flex-1 flex flex-col">
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold text-[14px] text-slate-900">Megha Patel</span>
-                        <Badge className="bg-[#e0e7ff] hover:bg-[#e0e7ff] text-[#4f46e5] border-transparent font-medium px-1.5 py-0 h-4 text-[10px] rounded">To</Badge>
-                      </div>
-                      <span className="text-[13px] text-slate-500">megha.p@novatech.com</span>
-                    </div>
-                    <div className="flex items-center gap-4 w-[360px]">
-                      <div className="w-[130px]">
-                        <Badge className="bg-[#ffedd5] hover:bg-[#ffedd5] text-[#ea580c] border-transparent font-bold tracking-wide px-2 py-1 text-[10px] rounded flex items-center w-fit">
-                          <ClipboardList className="w-3 h-3 mr-1.5" />
-                          ACTION REQUIRED
-                        </Badge>
-                      </div>
-                      <div className="text-[12px] text-slate-600 leading-tight flex-1">
-                        Needs to update prototypes after receiving feedback.
-                      </div>
-                      {expandedRows.includes('MP') ? <ChevronUp className="w-4 h-4 text-slate-600 shrink-0" /> : <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />}
-                    </div>
-                  </div>
-                  
-                  {expandedRows.includes('MP') && (
-                    <div className="ml-[54px] mt-2 mb-4 mr-4 bg-[#f8faf9] border border-[#bbf7d0] rounded-xl p-4 flex">
-                      <div className="flex-1 pr-6 border-r border-[#bbf7d0]">
-                        <h4 className="text-[13px] font-bold text-slate-900 mb-1.5">Why this status?</h4>
-                        <p className="text-[13px] text-slate-600 leading-relaxed">
-                          Megha is assigned a follow-up task to update the prototypes.
-                        </p>
-                      </div>
-                      <div className="flex-1 pl-6">
-                        <h4 className="text-[13px] font-bold text-slate-900 mb-2">Evidence from email</h4>
-                        <div className="bg-white border border-slate-200 rounded-lg p-3">
-                          <p className="text-[13px] font-semibold text-[#15803d] leading-relaxed">
-                            "Megha, once we have Rajesh's input, can you update the prototypes accordingly?"
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* AS - Arun Singh */}
-                <div className="flex flex-col border-b border-slate-100 bg-white">
-                  <div className="px-4 py-3.5 flex items-center gap-4 hover:bg-slate-50 transition-colors cursor-pointer" onClick={() => toggleRow('AS')}>
-                    <Avatar className="w-[38px] h-[38px] text-[13px]">
-                      <AvatarFallback className="bg-[#fef9c3] text-[#b45309] font-semibold">AS</AvatarFallback>
-                    </Avatar>
-                    <div className="flex-1 flex flex-col">
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold text-[14px] text-slate-900">Arun Singh</span>
-                        <Badge className="bg-[#e0e7ff] hover:bg-[#e0e7ff] text-[#4f46e5] border-transparent font-medium px-1.5 py-0 h-4 text-[10px] rounded">To</Badge>
-                      </div>
-                      <span className="text-[13px] text-slate-500">arun.s@novatech.com</span>
-                    </div>
-                    <div className="flex items-center gap-4 w-[360px]">
-                      <div className="w-[130px]">
-                        <Badge className="bg-[#dcfce7] hover:bg-[#dcfce7] text-[#16a34a] border-transparent font-bold tracking-wide px-2 py-1 text-[10px] rounded flex items-center w-fit">
-                          <Info className="w-3 h-3 mr-1.5" />
-                          FYI
-                        </Badge>
-                      </div>
-                      <div className="text-[12px] text-slate-600 leading-tight flex-1">
-                        Included for visibility only.
-                      </div>
-                      {expandedRows.includes('AS') ? <ChevronUp className="w-4 h-4 text-slate-600 shrink-0" /> : <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />}
-                    </div>
-                  </div>
-                  
-                  {expandedRows.includes('AS') && (
-                    <div className="ml-[54px] mt-2 mb-4 mr-4 bg-[#f8faf9] border border-[#bbf7d0] rounded-xl p-4 flex">
-                      <div className="flex-1 pr-6 border-r border-[#bbf7d0]">
-                        <h4 className="text-[13px] font-bold text-slate-900 mb-1.5">Why this status?</h4>
-                        <p className="text-[13px] text-slate-600 leading-relaxed">
-                          Arun is looped in purely for informational purposes.
-                        </p>
-                      </div>
-                      <div className="flex-1 pl-6">
-                        <h4 className="text-[13px] font-bold text-slate-900 mb-2">Evidence from email</h4>
-                        <div className="bg-white border border-slate-200 rounded-lg p-3">
-                          <p className="text-[13px] font-semibold text-[#15803d] leading-relaxed">
-                            "Looping in Arun and the design team for visibility."
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* TD - Design Team */}
-                <div className="flex flex-col bg-white">
-                  <div className="px-4 py-3.5 flex items-center gap-4 hover:bg-slate-50 transition-colors cursor-pointer" onClick={() => toggleRow('TD')}>
-                    <Avatar className="w-[38px] h-[38px] text-[13px]">
-                      <AvatarFallback className="bg-[#dcfce7] text-[#15803d] font-semibold">TD</AvatarFallback>
-                    </Avatar>
-                    <div className="flex-1 flex flex-col">
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold text-[14px] text-slate-900">Design Team</span>
-                        <Badge className="bg-[#e0e7ff] hover:bg-[#e0e7ff] text-[#4f46e5] border-transparent font-medium px-1.5 py-0 h-4 text-[10px] rounded">CC</Badge>
-                      </div>
-                      <span className="text-[13px] text-slate-500">team.design@novatech.com</span>
-                    </div>
-                    <div className="flex items-center gap-4 w-[360px]">
-                      <div className="w-[130px]">
-                        <Badge className="bg-[#dcfce7] hover:bg-[#dcfce7] text-[#16a34a] border-transparent font-bold tracking-wide px-2 py-1 text-[10px] rounded flex items-center w-fit">
-                          <Info className="w-3 h-3 mr-1.5" />
-                          FYI
-                        </Badge>
-                      </div>
-                      <div className="text-[12px] text-slate-600 leading-tight flex-1">
-                        Looped in for visibility.
-                      </div>
-                      {expandedRows.includes('TD') ? <ChevronUp className="w-4 h-4 text-slate-600 shrink-0" /> : <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />}
-                    </div>
-                  </div>
-                  
-                  {expandedRows.includes('TD') && (
-                    <div className="ml-[54px] mt-2 mb-4 mr-4 bg-[#f8faf9] border border-[#bbf7d0] rounded-xl p-4 flex">
-                      <div className="flex-1 pr-6 border-r border-[#bbf7d0]">
-                        <h4 className="text-[13px] font-bold text-slate-900 mb-1.5">Why this status?</h4>
-                        <p className="text-[13px] text-slate-600 leading-relaxed">
-                          The design team is looped in purely for informational purposes.
-                        </p>
-                      </div>
-                      <div className="flex-1 pl-6">
-                        <h4 className="text-[13px] font-bold text-slate-900 mb-2">Evidence from email</h4>
-                        <div className="bg-white border border-slate-200 rounded-lg p-3">
-                          <p className="text-[13px] font-semibold text-[#15803d] leading-relaxed">
-                            "Looping in Arun and the design team for visibility."
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
+                <Button type="button" variant="outline" onClick={handleAnalyze} className="h-8 rounded-md border-red-300 px-3 text-red-800">
+                  Retry
+                </Button>
               </div>
-            </div>
+            )}
 
-            {/* Confidence Score */}
-            <Card className="p-5 rounded-xl border-[#e9d5ff] shadow-sm bg-[#faf8ff] flex flex-row items-center justify-between">
-              <div className="flex gap-3 items-start">
-                <div className="text-[#6d28d9] mt-0.5">
-                  <Sparkles className="w-[22px] h-[22px] stroke-[1.5]" />
-                </div>
-                <div className="flex flex-col">
-                  <h3 className="font-bold text-slate-900 text-[15px]">Confidence Score</h3>
-                  <p className="text-[13px] text-slate-600 mt-1 max-w-[360px] leading-relaxed">
-                    High confidence. This classification is based on clear action items and assignments in the email.
-                  </p>
+            {isAnalyzing && !result && (
+              <div className="flex min-h-[520px] items-center justify-center rounded-lg border border-slate-200 bg-white">
+                <div className="text-center">
+                  <Loader2 className="mx-auto h-7 w-7 animate-spin text-indigo-600" />
+                  <p className="mt-3 text-sm font-semibold text-slate-700">Analyzing conversation</p>
                 </div>
               </div>
-              <div className="relative flex items-center justify-center mr-2">
-                <svg className="w-[72px] h-[72px] transform -rotate-90">
-                  <circle className="text-[#ede9fe]" strokeWidth="8.5" stroke="currentColor" fill="transparent" r="30" cx="36" cy="36" />
-                  <circle className="text-[#6d28d9]" strokeWidth="8.5" strokeDasharray="188.4" strokeDashoffset="15.0" strokeLinecap="round" stroke="currentColor" fill="transparent" r="30" cx="36" cy="36" />
-                </svg>
-                <div className="absolute flex flex-col items-center justify-center">
-                  <span className="text-[16px] font-bold text-[#6d28d9] tracking-tight">92%</span>
+            )}
+
+            {!isAnalyzing && !result && !error && (
+              <div className="flex min-h-[520px] items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white p-8 text-center">
+                <div>
+                  <Sparkles className="mx-auto h-8 w-8 text-indigo-500" />
+                  <h2 className="mt-3 text-base font-bold text-slate-900">No analysis yet</h2>
+                  <p className="mt-1 text-sm text-slate-500">Run an email to view live AIRA results.</p>
                 </div>
               </div>
-            </Card>
+            )}
 
-          </div>
+            {result && <AnalysisResult result={result} expandedRows={expandedRows} toggleRow={toggleRow} />}
+          </section>
         </div>
       </div>
-    </div>
+    </main>
+  );
+}
+
+function AnalysisResult({
+  result,
+  expandedRows,
+  toggleRow,
+}: {
+  result: AnalyzerResponse;
+  expandedRows: Set<string>;
+  toggleRow: (email: string) => void;
+}) {
+  const overall = result.overall;
+  const overallVisual = STATUS_VISUALS[overall.status] || DEFAULT_VISUAL;
+  const OverallIcon = overallVisual.icon;
+  const confidence = Math.round(overall.confidence * 100);
+  const circumference = 188.5;
+  const dashOffset = circumference * (1 - Math.max(0, Math.min(100, confidence)) / 100);
+
+  return (
+    <>
+      <section>
+        <div className="mb-2 flex items-center justify-between gap-3">
+          <h2 className="text-sm font-bold text-slate-950">Overall thread status</h2>
+          <span className="text-xs text-slate-500">
+            {result.signal.messages_detected} {result.signal.messages_detected === 1 ? "message" : "messages"} detected
+          </span>
+        </div>
+        <Card className={`overflow-hidden rounded-lg border shadow-sm ${overallVisual.border}`}>
+          <div className="grid md:grid-cols-[240px_1fr]">
+            <div className={`flex items-center gap-3 border-b px-5 py-5 md:border-b-0 md:border-r ${overallVisual.panel} ${overallVisual.border}`}>
+              <OverallIcon className={`h-6 w-6 ${overallVisual.accent}`} />
+              <div>
+                <p className={`text-sm font-bold tracking-wide ${overallVisual.accent}`}>{overall.label}</p>
+                <p className="mt-1 text-xs text-slate-500">Priority: {overall.priority}</p>
+              </div>
+            </div>
+            <div className="bg-white px-5 py-4">
+              <p className="text-sm leading-relaxed text-slate-700">{overall.reason}</p>
+              {overall.evidence && (
+                <p className="mt-3 border-l-2 border-emerald-500 pl-3 text-sm font-medium text-slate-800">
+                  {overall.evidence}
+                </p>
+              )}
+            </div>
+          </div>
+        </Card>
+      </section>
+
+      <section>
+        <h2 className="mb-2 text-sm font-bold text-slate-950">Participant-wise status</h2>
+        <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
+          {result.participant_analysis.map((participant, index) => {
+            const visual = STATUS_VISUALS[participant.status] || DEFAULT_VISUAL;
+            const StatusIcon = visual.icon;
+            const expanded = expandedRows.has(participant.email);
+            return (
+              <div key={participant.email} className={index ? "border-t border-slate-100" : ""}>
+                <button
+                  type="button"
+                  onClick={() => toggleRow(participant.email)}
+                  className="grid w-full grid-cols-[auto_1fr_auto] items-center gap-3 px-4 py-3.5 text-left hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 md:grid-cols-[auto_minmax(210px,0.8fr)_minmax(150px,0.45fr)_minmax(220px,1fr)_auto]"
+                  aria-expanded={expanded}
+                >
+                  <Avatar className="h-9 w-9 text-xs">
+                    <AvatarFallback className="bg-indigo-50 font-semibold text-indigo-700">
+                      {initials(participant.name, participant.email)}
+                    </AvatarFallback>
+                  </Avatar>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-sm font-semibold text-slate-950">{participant.name || participant.email}</span>
+                      <Badge className="h-5 rounded bg-indigo-50 px-1.5 text-[10px] font-medium text-indigo-700 hover:bg-indigo-50">
+                        {roleLabel(participant.role)}
+                      </Badge>
+                    </div>
+                    <p className="truncate text-xs text-slate-500">{participant.email}</p>
+                  </div>
+                  <Badge className={`hidden w-fit items-center rounded px-2 py-1 text-[10px] font-bold tracking-wide hover:opacity-100 md:flex ${visual.badge}`}>
+                    <StatusIcon className="mr-1.5 h-3 w-3" />
+                    {participant.label}
+                  </Badge>
+                  <p className="col-span-2 line-clamp-2 text-xs leading-relaxed text-slate-600 md:col-span-1">
+                    {participant.reason}
+                  </p>
+                  {expanded ? <ChevronUp className="h-4 w-4 text-slate-600" /> : <ChevronDown className="h-4 w-4 text-slate-400" />}
+                </button>
+
+                {expanded && (
+                  <div className="mx-4 mb-4 grid gap-4 rounded-lg border border-slate-200 bg-slate-50 p-4 md:ml-16 md:grid-cols-2">
+                    <div>
+                      <h3 className="text-xs font-bold text-slate-900">Why this status?</h3>
+                      <p className="mt-1.5 text-sm leading-relaxed text-slate-600">{participant.reason}</p>
+                      {participant.next_best_action.show_to_user && (
+                        <p className="mt-3 text-xs text-slate-500">
+                          Next action: <strong className="font-semibold text-slate-700">{participant.next_best_action.label}</strong>
+                        </p>
+                      )}
+                    </div>
+                    <div className="md:border-l md:border-slate-200 md:pl-4">
+                      <h3 className="text-xs font-bold text-slate-900">Evidence from email</h3>
+                      <div className="mt-2 rounded-md border border-slate-200 bg-white p-3 text-sm font-medium leading-relaxed text-emerald-800">
+                        {participant.evidence || "No explicit evidence snippet was available."}
+                      </div>
+                      <p className="mt-2 text-xs text-slate-500">
+                        {Math.round(participant.confidence * 100)}% confidence
+                        {participant.needs_review ? " - review recommended" : ""}
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      <Card className="flex flex-col items-start justify-between gap-4 rounded-lg border-indigo-200 bg-indigo-50 p-5 shadow-sm sm:flex-row sm:items-center">
+        <div className="flex items-start gap-3">
+          <Sparkles className="mt-0.5 h-5 w-5 text-indigo-700" />
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-bold text-slate-950">Confidence score</h2>
+              {overall.needs_review && (
+                <Badge className="rounded bg-amber-100 text-[10px] font-bold text-amber-800 hover:bg-amber-100">Needs review</Badge>
+              )}
+            </div>
+            <p className="mt-1 max-w-xl text-sm leading-relaxed text-slate-600">
+              {confidenceText(overall.confidence, overall.needs_review)}
+            </p>
+          </div>
+        </div>
+        <div className="relative flex h-[72px] w-[72px] shrink-0 items-center justify-center" aria-label={`${confidence}% confidence`}>
+          <svg className="h-[72px] w-[72px] -rotate-90" aria-hidden="true">
+            <circle className="text-indigo-100" strokeWidth="8" stroke="currentColor" fill="transparent" r="30" cx="36" cy="36" />
+            <circle
+              className="text-indigo-600"
+              strokeWidth="8"
+              strokeDasharray={circumference}
+              strokeDashoffset={dashOffset}
+              strokeLinecap="round"
+              stroke="currentColor"
+              fill="transparent"
+              r="30"
+              cx="36"
+              cy="36"
+            />
+          </svg>
+          <span className="absolute text-sm font-bold text-indigo-700">{confidence}%</span>
+        </div>
+      </Card>
+    </>
   );
 }

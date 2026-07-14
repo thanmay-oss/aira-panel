@@ -1,36 +1,67 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# AIRA Email Analyzer
 
-## Getting Started
+Next.js testing UI for the AIRA email classification service. The browser sends
+email metadata to this app's `POST /api/analyze` route; the route validates the
+payload and calls AIRA `POST /v1/analyze/text` from the server.
 
-First, run the development server:
+This server-side bridge keeps the ML service URL and optional API key out of the
+browser, and avoids browser CORS or mixed-content dependencies.
+
+## Requirements
+
+- Node.js 20.9 or newer
+- A running AIRA ML service
+
+## Local setup
 
 ```bash
+npm ci
+cp .env.example .env.local
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open [http://localhost:3000](http://localhost:3000).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Environment variables:
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+| Variable | Required | Purpose |
+|---|---|---|
+| `AIRA_API_BASE_URL` | No | AIRA service URL; defaults to `http://127.0.0.1:8000` |
+| `AIRA_API_KEY` | No | Server-only key forwarded as `X-API-Key` when configured |
 
-## Learn More
+## API flow
 
-To learn more about Next.js, take a look at the following resources:
+The form submits:
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```json
+{
+  "from": "alice@company.com",
+  "to": ["bob@company.com"],
+  "cc": ["finance@company.com"],
+  "subject": "Review proposal",
+  "body": "Bob, please review the proposal and share feedback by Friday."
+}
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+The UI renders AIRA's `overall` result and every row in
+`participant_analysis`. The original AIRA response and legacy `signal` block are
+also returned unchanged for backward compatibility.
 
-## Deploy on Vercel
+## Quality gates
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+```bash
+npm run lint
+npm run build
+```
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## EC2 deployment
+
+The checked-in files under `deploy/` run the standalone Next.js server on
+`127.0.0.1:3000`. Nginx exposes it under the existing manager host at:
+
+```text
+http://dev-aira.novacommunicate.com/email-analyzer/
+```
+
+The service calls AIRA over localhost, so port 8000 remains private to the
+machine. See [deploy/README.md](deploy/README.md) for installation and rollback.
