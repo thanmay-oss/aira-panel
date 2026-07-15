@@ -170,6 +170,18 @@ Sarah`,
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+function createConversationId() {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return globalThis.crypto.randomUUID();
+  }
+
+  // randomUUID is restricted to secure contexts in some browsers. The analyzer
+  // only needs an opaque request identifier, so this remains compatible on the
+  // current HTTP demo host without weakening any authentication boundary.
+  const suffix = Math.random().toString(36).slice(2, 12);
+  return `email-analyzer-${Date.now()}-${suffix}`;
+}
+
 function initials(name: string, email: string) {
   const value = name || email.split("@", 1)[0];
   return value
@@ -335,7 +347,7 @@ export default function EmailAnalyzer() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          conversation_id: crypto.randomUUID(),
+          conversation_id: createConversationId(),
           from: fromEmail.trim().toLowerCase(),
           to: toEmails,
           cc: ccEmails,
