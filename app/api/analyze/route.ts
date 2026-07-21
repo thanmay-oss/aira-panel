@@ -13,6 +13,7 @@ type AnalyzerRequest = {
   body?: string;
   conversation_id?: string;
   now?: string;
+  thread_order?: "auto" | "newest_first" | "oldest_first";
 };
 
 function isStringArray(value: unknown): value is string[] {
@@ -27,6 +28,9 @@ function validatePayload(value: unknown): AnalyzerRequest | null {
   if (typeof payload.subject !== "string" || typeof payload.body !== "string") return null;
   if (!payload.body.trim() || payload.body.length > MAX_BODY_LENGTH) return null;
   if (payload.to.length + payload.cc.length + 1 > MAX_PARTICIPANTS) return null;
+  if (payload.thread_order && !["auto", "newest_first", "oldest_first"].includes(payload.thread_order)) {
+    return null;
+  }
   return payload;
 }
 

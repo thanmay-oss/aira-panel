@@ -69,8 +69,19 @@ type AnalyzerResponse = {
     messages_detected: number;
     state: string;
   };
+  analysis_context?: {
+    thread_parse?: {
+      format: string;
+      order: "newest_first" | "oldest_first";
+      confidence: number;
+      separator_count: number;
+      warning?: string;
+    };
+  };
   config_version: string;
 };
+
+type ThreadOrder = "auto" | "newest_first" | "oldest_first";
 
 type StatusVisual = {
   icon: LucideIcon;
@@ -269,6 +280,7 @@ export default function EmailAnalyzer() {
   const [ccInput, setCcInput] = useState("");
   const [subjectText, setSubjectText] = useState(SAMPLE.subject);
   const [bodyText, setBodyText] = useState(SAMPLE.body);
+  const [threadOrder, setThreadOrder] = useState<ThreadOrder>("auto");
   const [result, setResult] = useState<AnalyzerResponse | null>(null);
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -308,6 +320,7 @@ export default function EmailAnalyzer() {
     setCcInput("");
     setSubjectText("");
     setBodyText("");
+    setThreadOrder("auto");
     setResult(null);
     setExpandedRows(new Set());
     setError(null);
@@ -319,6 +332,7 @@ export default function EmailAnalyzer() {
     setCcEmails(SAMPLE.cc);
     setSubjectText(SAMPLE.subject);
     setBodyText(SAMPLE.body);
+    setThreadOrder("auto");
     setToInput("");
     setCcInput("");
     setResult(null);
@@ -353,6 +367,7 @@ export default function EmailAnalyzer() {
           cc: ccEmails,
           subject: subjectText,
           body: bodyText,
+          thread_order: threadOrder,
           now: new Date().toISOString(),
         }),
       });
@@ -480,6 +495,30 @@ export default function EmailAnalyzer() {
                   placeholder="Paste the email message or thread"
                   className="min-h-[330px] resize-y rounded-md border-slate-200 p-3 text-sm leading-relaxed shadow-none"
                 />
+                <div className="mt-1 flex items-center justify-between gap-3">
+                  <span className="text-xs font-medium text-slate-500">Thread order</span>
+                  <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5" role="group" aria-label="Thread order">
+                    {([
+                      ["auto", "Auto"],
+                      ["newest_first", "Latest first"],
+                      ["oldest_first", "Oldest first"],
+                    ] as const).map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        onClick={() => setThreadOrder(value)}
+                        aria-pressed={threadOrder === value}
+                        className={`h-7 rounded px-2.5 text-xs font-semibold transition-colors ${
+                          threadOrder === value
+                            ? "bg-white text-indigo-700 shadow-sm"
+                            : "text-slate-500 hover:text-slate-800"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3 border-t border-slate-100 pt-5">
@@ -553,16 +592,25 @@ function AnalysisResult({
   const confidence = Math.round(overall.confidence * 100);
   const circumference = 188.5;
   const dashOffset = circumference * (1 - Math.max(0, Math.min(100, confidence)) / 100);
+  const parse = result.analysis_context?.thread_parse;
+  const formatLabel = parse?.format.replaceAll("_", " ");
 
   return (
     <>
       <section>
         <div className="mb-2 flex items-center justify-between gap-3">
           <h2 className="text-sm font-bold text-slate-950">Overall thread status</h2>
-          <span className="text-xs text-slate-500">
+          <span className="text-right text-xs text-slate-500">
             {result.signal.messages_detected} {result.signal.messages_detected === 1 ? "message" : "messages"} detected
+            {parse && <span className="block capitalize">{formatLabel} · {parse.order.replace("_", " ")}</span>}
           </span>
         </div>
+        {parse?.warning && (
+          <div className="mb-2 flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{parse.warning}</span>
+          </div>
+        )}
         <Card className={`overflow-hidden rounded-lg border shadow-sm ${overallVisual.border}`}>
           <div className="grid md:grid-cols-[240px_1fr]">
             <div className={`flex items-center gap-3 border-b px-5 py-5 md:border-b-0 md:border-r ${overallVisual.panel} ${overallVisual.border}`}>
